@@ -1,0 +1,14 @@
+{
+  "name": "billiard-ops",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ビリヤード店専用 業務支援システム（受付・料金自動計算・会計・簡易売上管理）",
+  "scripts": {
+    "test": "node tests/feeCalculator.test.js && node tests/smoketest.js",
+    "build": "python3 build.py"
+  },
+  "devDependencies": {
+    "jsdom": "^24.0.0",
+    "fake-indexeddb": "^6.0.0"
+  }
+}

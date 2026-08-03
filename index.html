@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ビリヤード店 業務支援システム</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Manrope:wght@500;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>🎱 <span>Billiard</span> Ops</h1>
+    <div id="today-summary">読み込み中...</div>
+    <button class="btn btn-secondary" id="settings-btn">設定</button>
+  </header>
+
+  <main>
+    <div id="table-grid"></div>
+  </main>
+
+  <div id="modal-overlay" class="hidden"></div>
+
+  <script src="feeCalculator.js"></script>
+  <script src="db.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

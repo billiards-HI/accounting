@@ -1,0 +1,405 @@
+/* ==========================================================
+   デザイントークン
+   コンセプト：ビリヤード台のフェルト（濃緑）× 真鍮の縁 × キューチョーク（青）
+   数字（時間・料金）は「スコアボード」のようにモノスペースで際立たせる
+   ========================================================== */
+:root {
+  --color-bg: #12211a;
+  --color-surface: #1c3229;
+  --color-surface-hover: #234339;
+  --color-border: #2f4d40;
+  --color-ivory: #f1ead9;
+  --color-muted: #9fb3a8;
+  --color-chalk-blue: #3d7fe0;
+  --color-brass: #c99a4a;
+  --color-warn: #e0973d;
+  --color-danger: #d1483c;
+  --color-success: #4caf7d;
+
+  --font-display: 'JetBrains Mono', 'IBM Plex Mono', monospace;
+  --font-body: 'Manrope', 'Hiragino Sans', 'Noto Sans JP', sans-serif;
+
+  --radius: 10px;
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--color-bg);
+  color: var(--color-ivory);
+  font-family: var(--font-body);
+  min-height: 100vh;
+}
+
+body {
+  background-image:
+    radial-gradient(circle at 20% 10%, rgba(61, 127, 224, 0.06), transparent 40%),
+    radial-gradient(circle at 80% 90%, rgba(201, 154, 74, 0.06), transparent 45%);
+}
+
+/* ---------- ヘッダー ---------- */
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.app-header h1 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  letter-spacing: 0.04em;
+  margin: 0;
+  color: var(--color-ivory);
+}
+
+.app-header h1 span {
+  color: var(--color-brass);
+}
+
+#today-summary {
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--color-muted);
+}
+
+#today-summary strong {
+  color: var(--color-success);
+  font-size: 16px;
+}
+
+/* ---------- テーブルグリッド ---------- */
+#table-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px;
+  padding: 24px;
+}
+
+.table-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 18px;
+  box-shadow: var(--shadow-card);
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.table-card h3 {
+  margin: 0 0 4px 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--color-brass);
+  letter-spacing: 0.03em;
+}
+
+.table-card.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 180px;
+  opacity: 0.85;
+}
+
+.table-card.active {
+  border-color: var(--color-success);
+}
+
+.table-card.paused {
+  background: #2e2416;
+  border-color: var(--color-warn);
+}
+
+.status-text {
+  font-size: 13px;
+  color: var(--color-muted);
+  margin: 0 0 10px 0;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.table-card.active .status-text {
+  color: var(--color-success);
+}
+
+.table-card.paused .status-text {
+  color: var(--color-warn);
+}
+
+.customer-name {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 4px 0;
+}
+
+.start-time,
+.elapsed-time {
+  font-family: var(--font-display);
+  font-size: 13px;
+  color: var(--color-muted);
+  margin: 2px 0;
+}
+
+.elapsed-time {
+  font-size: 18px;
+  color: var(--color-ivory);
+}
+
+.current-fee {
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: var(--color-chalk-blue);
+  margin: 10px 0 14px 0;
+}
+
+.sub-fee {
+  display: block;
+  font-size: 12px;
+  font-family: var(--font-body);
+  color: var(--color-muted);
+  margin-top: 2px;
+}
+
+.extras-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.control-row {
+  display: flex;
+  gap: 10px;
+}
+
+/* ---------- ボタン ---------- */
+.btn {
+  font-family: var(--font-body);
+  font-weight: 600;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: transform 0.1s ease, filter 0.15s ease;
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn-primary {
+  background: var(--color-chalk-blue);
+  color: #fff;
+}
+
+.btn-secondary {
+  background: transparent;
+  color: var(--color-ivory);
+  border: 1px solid var(--color-border);
+}
+
+.btn-small {
+  background: var(--color-surface-hover);
+  color: var(--color-ivory);
+  border: 1px solid var(--color-border);
+  padding: 8px 10px;
+  font-size: 13px;
+  flex: 1 1 auto;
+}
+
+.btn-warn {
+  background: var(--color-warn);
+  color: #1c1206;
+  flex: 1;
+}
+
+.btn-danger {
+  background: var(--color-danger);
+  color: #fff;
+  flex: 1;
+}
+
+.btn:hover {
+  filter: brightness(1.08);
+}
+
+.file-label {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* ---------- モーダル ---------- */
+#modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+#modal-overlay.hidden {
+  display: none;
+}
+
+.modal {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 26px;
+  width: 90%;
+  max-width: 420px;
+  max-height: 86vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-card);
+}
+
+.modal-wide {
+  max-width: 640px;
+}
+
+.modal h2 {
+  margin-top: 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+  color: var(--color-brass);
+}
+
+.modal h3 {
+  font-size: 14px;
+  color: var(--color-muted);
+  border-top: 1px solid var(--color-border);
+  padding-top: 12px;
+  margin-top: 18px;
+}
+
+.field-label {
+  display: block;
+  font-size: 13px;
+  color: var(--color-muted);
+  margin: 14px 0 4px 0;
+}
+
+.modal input[type='text'],
+.modal input[type='password'],
+.modal input[type='number'] {
+  width: 100%;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  background: #0f1c16;
+  color: var(--color-ivory);
+  font-family: var(--font-body);
+  font-size: 15px;
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.settings-row label {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  color: var(--color-muted);
+  gap: 4px;
+}
+
+.settings-row input {
+  width: 90px;
+}
+
+.settings-row-label {
+  min-width: 90px;
+  font-weight: 600;
+  color: var(--color-ivory);
+}
+
+.radio-group {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.checkout-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+}
+
+.checkout-table td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+  font-family: var(--font-display);
+}
+
+.checkout-table td:first-child {
+  color: var(--color-muted);
+  font-family: var(--font-body);
+}
+
+.total-row td {
+  font-size: 20px;
+  color: var(--color-chalk-blue);
+  border-bottom: none;
+}
+
+.split-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.split-result {
+  margin-top: 10px;
+  font-family: var(--font-display);
+  color: var(--color-success);
+}
+
+.error-text {
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.hint-text {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.hidden {
+  display: none;
+}
+
+@media (max-width: 480px) {
+  #table-grid {
+    grid-template-columns: 1fr;
+    padding: 14px;
+  }
+  .app-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+}
