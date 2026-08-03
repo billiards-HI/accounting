@@ -1,8 +1,0 @@
-{
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "billiard-ops",
-  "compatibility_date": "2026-08-03",
-  "assets": {
-    "directory": "./dist"
-  }
-}
