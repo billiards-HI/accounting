@@ -321,7 +321,10 @@ async function openReceptionModal(tableId) {
   document.getElementById('recep-name').addEventListener('focus', (e) => {
     if (e.target.value === '一見様') e.target.select();
   });
-  document.getElementById('recep-start').addEventListener('click', async () => {
+  document.getElementById('recep-start').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return; // 連打・二重送信を防止
+    btn.disabled = true;
     const name = document.getElementById('recep-name').value;
     const memberType = document.querySelector('input[name="memberType"]:checked').value;
     await startSession(tableId, name, memberType);
@@ -388,7 +391,10 @@ function openCheckoutModal(tableId) {
   });
 
   document.getElementById('checkout-cancel').addEventListener('click', closeModal);
-  document.getElementById('checkout-confirm').addEventListener('click', () => {
+  document.getElementById('checkout-confirm').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return; // 連打・二重送信を防止
+    btn.disabled = true;
     confirmCheckout(tableId, currentSplit);
   });
 }
@@ -506,19 +512,67 @@ function openSettingsModal() {
 
 async function saveSettingsFromForm() {
   const s = appState.settings;
+  const invalidFields = [];
+
+  /**
+   * 数値入力欄を読み取り、未入力・NaN・負数の場合は不正フィールドとして記録する。
+   * これにより「欄を空にしたまま保存 → 黙って0円になる」という事故を防ぐ。
+   * @param {string} id
+   * @param {string} label エラーメッセージに表示する項目名
+   * @returns {number|null} 不正な場合は null
+   */
+  function readNumber(id, label) {
+    const raw = document.getElementById(id).value;
+    const num = Number(raw);
+    if (raw === '' || Number.isNaN(num) || num < 0) {
+      invalidFields.push(label);
+      return null;
+    }
+    return num;
+  }
+
+  const pendingPricing = {};
   ['general', 'member', 'student'].forEach((type) => {
-    s.pricing[type].hourly = Number(document.getElementById(`s-${type}-hourly`).value);
-    s.pricing[type].per10min = Number(document.getElementById(`s-${type}-per10`).value);
-    s.pricing[type].pack3h = Number(document.getElementById(`s-${type}-pack`).value);
+    const typeLabel = MEMBER_TYPE_LABELS[type];
+    pendingPricing[type] = {
+      hourly: readNumber(`s-${type}-hourly`, `${typeLabel}：1時間料金`),
+      per10min: readNumber(`s-${type}-per10`, `${typeLabel}：10分料金`),
+      pack3h: readNumber(`s-${type}-pack`, `${typeLabel}：3時間パック料金`),
+    };
   });
-  s.freeTime.startHour = Number(document.getElementById('s-ft-start').value);
-  s.freeTime.endHour = Number(document.getElementById('s-ft-end').value);
-  s.freeTime.memberPrice = Number(document.getElementById('s-ft-member').value);
-  s.freeTime.generalPrice = Number(document.getElementById('s-ft-general').value);
+
+  const pendingFreeTime = {
+    startHour: readNumber('s-ft-start', 'フリータイム：開始時刻'),
+    endHour: readNumber('s-ft-end', 'フリータイム：終了時刻'),
+    memberPrice: readNumber('s-ft-member', 'フリータイム：会員料金'),
+    generalPrice: readNumber('s-ft-general', 'フリータイム：一般料金'),
+  };
+
+  const pendingDrinkPrices = s.drinkPrices.map((_, i) => readNumber(`s-drink-${i}`, `ドリンク${i + 1}の価格`));
+  const pendingFoodPrice = readNumber('s-food', 'フードの価格');
+
+  // 不正な値が1つでもあれば、何も保存せずにここで中止する
+  if (invalidFields.length > 0) {
+    alert(
+      `以下の項目が未入力、または不正な値（マイナス値など）です。\n保存を中止しました。内容をご確認ください：\n\n・${invalidFields.join('\n・')}`
+    );
+    return;
+  }
+
+  // ここまで来た時点で全項目が有効な数値であることが保証されている
+  ['general', 'member', 'student'].forEach((type) => {
+    s.pricing[type].hourly = pendingPricing[type].hourly;
+    s.pricing[type].per10min = pendingPricing[type].per10min;
+    s.pricing[type].pack3h = pendingPricing[type].pack3h;
+  });
+  s.freeTime.startHour = pendingFreeTime.startHour;
+  s.freeTime.endHour = pendingFreeTime.endHour;
+  s.freeTime.memberPrice = pendingFreeTime.memberPrice;
+  s.freeTime.generalPrice = pendingFreeTime.generalPrice;
   s.freeTime.studentPrice = s.freeTime.memberPrice; // 仮設定：学生=会員と同額を維持
 
-  s.drinkPrices = s.drinkPrices.map((_, i) => Number(document.getElementById(`s-drink-${i}`).value));
-  s.foodPrice = Number(document.getElementById('s-food').value);
+  s.drinkPrices = pendingDrinkPrices;
+  s.foodPrice = pendingFoodPrice;
   s.pin = document.getElementById('s-pin').value || s.pin;
 
   await BilliardDB.put('settings', { key: 'config', value: s });
@@ -616,7 +670,14 @@ function renderTables() {
       const foodBtn = cardEl.querySelector('[data-food]');
       if (foodBtn) foodBtn.addEventListener('click', () => addExtra(tableId, Number(foodBtn.dataset.food), 'food'));
 
-      cardEl.querySelector('.btn-pause').addEventListener('click', () => togglePause(tableId));
+      cardEl.querySelector('.btn-pause').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        if (btn.disabled) return; // 連打防止（押した直後の一瞬だけ無効化）
+        btn.disabled = true;
+        togglePause(tableId).finally(() => {
+          btn.disabled = false;
+        });
+      });
       cardEl.querySelector('.btn-end').addEventListener('click', () => endSessionPrompt(tableId));
     }
   });

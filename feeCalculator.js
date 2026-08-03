@@ -93,9 +93,16 @@
   // セクション5：候補③「フリータイム」
   // --------------------------------------------------------
   function candidateFreeTime(startTime, endTime, freeTimePrice, freeTimeSettings) {
+    // 日付が変わるセッション（深夜0時をまたぐ場合）に、時刻の「時」だけで判定すると
+    // 誤ってフリータイムと判定されてしまう恐れがあるため、日付が同じであることも確認する
+    const sameDay =
+      startTime.getFullYear() === endTime.getFullYear() &&
+      startTime.getMonth() === endTime.getMonth() &&
+      startTime.getDate() === endTime.getDate();
+
     const startDec = toDecimalHour(startTime);
     const endDec = toDecimalHour(endTime);
-    const withinRange = startDec >= freeTimeSettings.startHour && endDec <= freeTimeSettings.endHour;
+    const withinRange = sameDay && startDec >= freeTimeSettings.startHour && endDec <= freeTimeSettings.endHour;
     if (!withinRange) return null;
     return { label: 'freeTime', amount: freeTimePrice, detail: { startHour: startDec, endHour: endDec } };
   }
