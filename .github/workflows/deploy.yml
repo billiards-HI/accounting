@@ -18,6 +18,7 @@ jobs:
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          wranglerVersion: "4"
           # accountId が必要な場合は以下のコメントを外して、
           # GH Secrets に CLOUDFLARE_ACCOUNT_ID も登録してください
           # accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
