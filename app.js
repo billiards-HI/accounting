@@ -420,7 +420,9 @@ function openMiscItemModal(ticketId) {
     </div>
   `;
   document.getElementById('misc-cancel').addEventListener('click', closeModal);
-  document.getElementById('misc-add').addEventListener('click', async () => {
+  document.getElementById('misc-add').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return; // 連打・二重追加を防止
     const label = document.getElementById('misc-label').value.trim() || '備品';
     const priceRaw = document.getElementById('misc-price').value;
     const price = Number(priceRaw);
@@ -428,6 +430,7 @@ function openMiscItemModal(ticketId) {
       document.getElementById('misc-error').classList.remove('hidden');
       return;
     }
+    btn.disabled = true;
     await addItem(ticketId, 'misc', label, price);
     closeModal();
   });
@@ -818,7 +821,24 @@ function renderTicketList() {
     return;
   }
 
-  grid.innerHTML = tickets.map((ticket) => renderTicketCard(ticket, now)).join('');
+  // 1件の伝票データが壊れていても（不正なmemberType等）、
+  // 他の正常な伝票の表示まで巻き添えで止まらないよう、1件ずつ防御的に描画する
+  grid.innerHTML = tickets
+    .map((ticket) => {
+      try {
+        return renderTicketCard(ticket, now);
+      } catch (err) {
+        console.error(`伝票の表示に失敗しました（ticketId: ${ticket.ticketId}）`, err);
+        return `
+          <div class="table-card error-card">
+            <h3>⚠️ 表示エラー</h3>
+            <p class="status-text">この伝票のデータに問題があります（ID: ${escapeHtml(ticket.ticketId)}）</p>
+            <p class="hint-text">設定画面からJSONバックアップを確認するか、サポートにご連絡ください。</p>
+          </div>
+        `;
+      }
+    })
+    .join('');
 
   tickets.forEach((ticket) => {
     const cardEl = document.getElementById(`card-${ticket.ticketId}`);
