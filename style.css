@@ -50,6 +50,8 @@ body {
   align-items: center;
   padding: 18px 24px;
   border-bottom: 1px solid var(--color-border);
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .app-header h1 {
@@ -64,6 +66,11 @@ body {
   color: var(--color-brass);
 }
 
+.header-actions {
+  display: flex;
+  gap: 10px;
+}
+
 #today-summary {
   font-family: var(--font-display);
   font-size: 14px;
@@ -75,12 +82,45 @@ body {
   font-size: 16px;
 }
 
-/* ---------- テーブルグリッド ---------- */
-#table-grid {
+/* ---------- テーブル使用状況サマリー ---------- */
+.table-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.table-badge {
+  font-family: var(--font-display);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+}
+
+.table-badge.empty {
+  color: var(--color-muted);
+}
+
+.table-badge.busy {
+  color: var(--color-success);
+  border-color: var(--color-success);
+}
+
+/* ---------- 伝票グリッド ---------- */
+#ticket-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 18px;
   padding: 24px;
+}
+
+.empty-state {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--color-muted);
+  padding: 40px 20px;
 }
 
 .table-card {
@@ -92,21 +132,30 @@ body {
   transition: background 0.25s ease, border-color 0.25s ease;
 }
 
+.card-top-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .table-card h3 {
   margin: 0 0 4px 0;
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15px;
   color: var(--color-brass);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
 }
 
-.table-card.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  min-height: 180px;
-  opacity: 0.85;
+.table-select {
+  background: var(--color-surface-hover);
+  color: var(--color-ivory);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-family: var(--font-body);
 }
 
 .table-card.active {
@@ -132,12 +181,6 @@ body {
 
 .table-card.paused .status-text {
   color: var(--color-warn);
-}
-
-.customer-name {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 4px 0;
 }
 
 .start-time,
@@ -168,6 +211,58 @@ body {
   margin-top: 2px;
 }
 
+/* ---------- 注文明細リスト ---------- */
+.items-list {
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  margin: 10px 0;
+  padding: 6px 0;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.no-items {
+  font-size: 12px;
+  color: var(--color-muted);
+  margin: 4px 0;
+}
+
+.item-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+.item-label {
+  flex: 1 1 auto;
+  color: var(--color-ivory);
+  overflow-wrap: anywhere;
+}
+
+.item-price {
+  font-family: var(--font-display);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+.item-edit,
+.item-remove {
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-hover);
+  color: var(--color-ivory);
+  cursor: pointer;
+}
+
+.item-remove {
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
 .extras-row {
   display: flex;
   flex-wrap: wrap;
@@ -196,6 +291,11 @@ body {
   transform: scale(0.97);
 }
 
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .btn-primary {
   background: var(--color-chalk-blue);
   color: #fff;
@@ -214,6 +314,7 @@ body {
   padding: 8px 10px;
   font-size: 13px;
   flex: 1 1 auto;
+  min-height: 40px;
 }
 
 .btn-warn {
@@ -293,7 +394,8 @@ body {
 
 .modal input[type='text'],
 .modal input[type='password'],
-.modal input[type='number'] {
+.modal input[type='number'],
+.modal select {
   width: 100%;
   padding: 10px;
   border-radius: 6px;
@@ -334,6 +436,7 @@ body {
   display: flex;
   gap: 14px;
   margin-top: 6px;
+  flex-wrap: wrap;
 }
 
 .modal-actions {
@@ -368,6 +471,7 @@ body {
 
 .split-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
 }
@@ -393,13 +497,22 @@ body {
 }
 
 @media (max-width: 480px) {
-  #table-grid {
+  #ticket-grid {
     grid-template-columns: 1fr;
     padding: 14px;
   }
   .app-header {
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
+    gap: 10px;
+  }
+  .header-actions {
+    width: 100%;
+  }
+  .header-actions .btn {
+    flex: 1;
+  }
+  .table-summary {
+    padding: 10px 14px;
   }
 }

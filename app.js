@@ -1,16 +1,24 @@
 /**
  * ==========================================================
- * ビリヤード店 業務支援システム - メインロジック (Phase 1 MVP)
+ * ビリヤード店 業務支援システム - メインロジック (v2: 顧客/伝票管理版)
  * ==========================================================
  * 依存: feeCalculator.js (window.BilliardFee), db.js (window.BilliardDB)
  *
- * 実装範囲（設計書 v1.0 準拠）：
- *  - テーブル(台)管理・受付・プレイ中操作（開始/一時離席/再開/終了）
- *  - ドリンク/フード加算
- *  - 最安値自動計算による会計確定・割り勘
- *  - PINログイン（簡易）による設定画面ガード
+ * v1からの設計変更点：
+ *  - 「テーブル」が主役 → 「伝票（ticket）」が主役に変更
+ *  - 1つのテーブルに複数の伝票が同時に存在できる
+ *    （後から来たお客様が同じテーブルで別会計になるケースに対応）
+ *  - テーブルは、伝票が持つ「タグ」の1つに過ぎない（後から変更も可能）
+ *  - ドリンク・フード・備品を「注文明細（items）」として統一管理し、
+ *    1件ずつ編集・取消できるようにした
+ *  - 「備品」ボタン：品名・金額を自由入力できる
+ *  - 割り勘は2〜6人まで対応
+ *
+ * 実装範囲（変更なし）：
+ *  - 最安値自動計算（feeCalculator.js、無変更）
+ *  - 簡易PINログインによる設定画面ガード
  *  - JSONバックアップ/復元
- *  - 本日の売上サマリー（簡易版。グラフ等の本格分析はPhase3で対応）
+ *  - 本日の売上サマリー
  *
  * 未実装（次フェーズ予定）：
  *  - 来店アラート・常連分析（Phase2）
@@ -26,14 +34,13 @@
 // ----------------------------------------------------------
 const TABLE_IDS = ['table_1', 'table_2', 'table_3', 'table_4'];
 const TABLE_LABELS = { table_1: '1番テーブル', table_2: '2番テーブル', table_3: '3番テーブル', table_4: '4番テーブル' };
-
 const MEMBER_TYPE_LABELS = { member: '会員', general: '一般', student: '学生' };
+const SPLIT_OPTIONS = [1, 2, 3, 4, 5, 6];
 
-/** @type {{ settings: object, tables: Record<string, object> }} */
+/** @type {{ settings: object, tickets: Record<string, object> }} */
 const appState = {
   settings: null,
-  tables: {},
-  isAdmin: false,
+  tickets: {},
 };
 
 let tickTimer = null;
@@ -51,38 +58,35 @@ async function initApp() {
     await BilliardDB.put('settings', { key: 'config', value: appState.settings });
   }
 
-  // テーブル状態の読み込み（無ければ4台とも「空き」で初期化）
-  const savedTables = await BilliardDB.getAll('tables');
-  const savedMap = {};
-  savedTables.forEach((t) => (savedMap[t.tableId] = t));
-
-  for (const tableId of TABLE_IDS) {
-    if (savedMap[tableId]) {
-      appState.tables[tableId] = savedMap[tableId];
-    } else {
-      const emptyTable = createEmptyTableState(tableId);
-      appState.tables[tableId] = emptyTable;
-      await BilliardDB.put('tables', emptyTable);
-    }
-  }
+  // 現在開いている伝票をすべて読み込む（0件〜何件でもよい）
+  const savedTickets = await BilliardDB.getAll('tickets');
+  appState.tickets = {};
+  savedTickets.forEach((t) => {
+    appState.tickets[t.ticketId] = t;
+  });
 
   renderAll();
 
   // 1秒ごとに経過時間・目安料金を再計算して表示更新
-  tickTimer = setInterval(renderTables, 1000);
+  tickTimer = setInterval(renderTicketList, 1000);
 }
 
-function createEmptyTableState(tableId) {
+function generateId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function createEmptyTicket(tableId, customerName, memberType, partySize) {
   return {
+    ticketId: generateId('ticket'),
     tableId,
-    status: 'empty', // 'empty' | 'active' | 'paused'
-    customerName: null,
-    memberType: null,
-    startTime: null, // ISO文字列
+    customerName: customerName && customerName.trim() ? customerName.trim() : '一見様',
+    memberType,
+    partySize: partySize && partySize > 0 ? partySize : 1,
+    status: 'active', // 'active' | 'paused'
+    startTime: new Date().toISOString(),
     pauseLogs: [], // [{start, end}] (ISO文字列)
     currentPauseStart: null,
-    drinks: [], // [price, price, ...]
-    food: [], // [price, price, ...]
+    items: [], // [{itemId, kind: 'drink'|'food'|'misc', label, price}]
   };
 }
 
@@ -91,22 +95,22 @@ function createEmptyTableState(tableId) {
 // ----------------------------------------------------------
 
 /**
- * テーブル状態から「実プレイ時間（分・現在時刻基準）」を算出する
- * @param {object} table
+ * 伝票から「実プレイ時間（分・現在時刻基準）」を算出する
+ * @param {object} ticket
  * @param {Date} [now]
  * @returns {number}
  */
-function computeActualPlayMinutes(table, now = new Date()) {
-  if (!table.startTime) return 0;
-  const start = new Date(table.startTime);
+function computeActualPlayMinutes(ticket, now = new Date()) {
+  if (!ticket.startTime) return 0;
+  const start = new Date(ticket.startTime);
   const totalElapsedMs = now - start;
 
   let pausedMs = 0;
-  for (const log of table.pauseLogs) {
+  for (const log of ticket.pauseLogs) {
     pausedMs += new Date(log.end) - new Date(log.start);
   }
-  if (table.status === 'paused' && table.currentPauseStart) {
-    pausedMs += now - new Date(table.currentPauseStart);
+  if (ticket.status === 'paused' && ticket.currentPauseStart) {
+    pausedMs += now - new Date(ticket.currentPauseStart);
   }
 
   const actualMs = Math.max(totalElapsedMs - pausedMs, 0);
@@ -114,24 +118,30 @@ function computeActualPlayMinutes(table, now = new Date()) {
 }
 
 /**
- * テーブルのドリンク・フード合計金額
+ * 伝票の注文明細（ドリンク・フード・備品）の内訳と合計を算出する
  */
-function computeExtrasTotal(table) {
-  const drinkTotal = table.drinks.reduce((a, b) => a + b, 0);
-  const foodTotal = table.food.reduce((a, b) => a + b, 0);
-  return { drinkTotal, foodTotal, extrasTotal: drinkTotal + foodTotal };
+function computeItemsTotal(ticket) {
+  let drinkTotal = 0;
+  let foodTotal = 0;
+  let miscTotal = 0;
+  for (const item of ticket.items) {
+    if (item.kind === 'drink') drinkTotal += item.price;
+    else if (item.kind === 'food') foodTotal += item.price;
+    else miscTotal += item.price;
+  }
+  return { drinkTotal, foodTotal, miscTotal, itemsTotal: drinkTotal + foodTotal + miscTotal };
 }
 
 /**
- * テーブルの現在の目安料金（プレイ料金のみ）を算出する
+ * 伝票の現在の目安料金（プレイ料金のみ）を算出する
  */
-function computeCurrentPlayFee(table, now = new Date()) {
-  if (!table.startTime || !table.memberType) return 0;
-  const actualPlayMinutes = computeActualPlayMinutes(table, now);
-  const start = new Date(table.startTime);
+function computeCurrentPlayFee(ticket, now = new Date()) {
+  if (!ticket.startTime || !ticket.memberType) return 0;
+  const actualPlayMinutes = computeActualPlayMinutes(ticket, now);
+  const start = new Date(ticket.startTime);
   const result = BilliardFee.calculateFee({
     actualPlayMinutes,
-    memberType: table.memberType,
+    memberType: ticket.memberType,
     startTime: start,
     endTime: now,
     settings: appState.settings,
@@ -155,95 +165,136 @@ function formatYen(amount) {
   return `¥${amount.toLocaleString('ja-JP')}`;
 }
 
+/**
+ * 現在、各テーブルに何件の伝票が開いているかを集計する
+ * @returns {Record<string, number>}
+ */
+function countTicketsByTable() {
+  const counts = {};
+  TABLE_IDS.forEach((id) => (counts[id] = 0));
+  Object.values(appState.tickets).forEach((t) => {
+    if (counts[t.tableId] !== undefined) counts[t.tableId] += 1;
+  });
+  return counts;
+}
+
 // ----------------------------------------------------------
-// セクション4：受付・プレイ操作
+// セクション4：受付・伝票操作
 // ----------------------------------------------------------
 
-async function startSession(tableId, customerName, memberType) {
-  const table = appState.tables[tableId];
-  table.status = 'active';
-  table.customerName = customerName && customerName.trim() ? customerName.trim() : '一見様';
-  table.memberType = memberType;
-  table.startTime = new Date().toISOString();
-  table.pauseLogs = [];
-  table.currentPauseStart = null;
-  table.drinks = [];
-  table.food = [];
-  await BilliardDB.put('tables', table);
+async function createTicket(tableId, customerName, memberType, partySize) {
+  const ticket = createEmptyTicket(tableId, customerName, memberType, partySize);
+  appState.tickets[ticket.ticketId] = ticket;
+  await BilliardDB.put('tickets', ticket);
   renderAll();
 }
 
-async function addExtra(tableId, price, kind) {
-  const table = appState.tables[tableId];
-  if (table.status === 'empty') return;
-  if (kind === 'drink') table.drinks.push(price);
-  else table.food.push(price);
-  await BilliardDB.put('tables', table);
-  renderTables();
+async function reassignTable(ticketId, newTableId) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
+  ticket.tableId = newTableId;
+  await BilliardDB.put('tickets', ticket);
+  renderAll();
 }
 
-async function togglePause(tableId) {
-  const table = appState.tables[tableId];
+async function addItem(ticketId, kind, label, price) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
+  ticket.items.push({ itemId: generateId('item'), kind, label, price });
+  await BilliardDB.put('tickets', ticket);
+  renderTicketList();
+}
+
+async function removeItem(ticketId, itemId) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
+  const target = ticket.items.find((i) => i.itemId === itemId);
+  if (!target) return;
+  const ok = confirm(`「${target.label}（${formatYen(target.price)}）」を取り消しますか？`);
+  if (!ok) return;
+  ticket.items = ticket.items.filter((i) => i.itemId !== itemId);
+  await BilliardDB.put('tickets', ticket);
+  renderTicketList();
+}
+
+async function updateItem(ticketId, itemId, newLabel, newPrice) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
+  const item = ticket.items.find((i) => i.itemId === itemId);
+  if (!item) return;
+  item.label = newLabel;
+  item.price = newPrice;
+  await BilliardDB.put('tickets', ticket);
+  renderTicketList();
+}
+
+async function togglePause(ticketId) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
   const now = new Date().toISOString();
-  if (table.status === 'active') {
-    table.status = 'paused';
-    table.currentPauseStart = now;
-  } else if (table.status === 'paused') {
-    table.pauseLogs.push({ start: table.currentPauseStart, end: now });
-    table.currentPauseStart = null;
-    table.status = 'active';
+  if (ticket.status === 'active') {
+    ticket.status = 'paused';
+    ticket.currentPauseStart = now;
+  } else if (ticket.status === 'paused') {
+    ticket.pauseLogs.push({ start: ticket.currentPauseStart, end: now });
+    ticket.currentPauseStart = null;
+    ticket.status = 'active';
   }
-  await BilliardDB.put('tables', table);
-  renderTables();
+  await BilliardDB.put('tickets', ticket);
+  renderTicketList();
 }
 
 /**
  * 「終了」ボタン。会計確認モーダルを開く（この時点ではまだ確定しない）
  */
-function endSessionPrompt(tableId) {
-  openCheckoutModal(tableId);
+function endTicketPrompt(ticketId) {
+  openCheckoutModal(ticketId);
 }
 
 /**
- * 会計確定。売上として記録し、テーブルを「空き」に戻す。
+ * 会計確定。売上として記録し、伝票を削除（クローズ）する。
  */
-async function confirmCheckout(tableId, splitCount) {
-  const table = appState.tables[tableId];
+async function confirmCheckout(ticketId, splitCount) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
   const now = new Date();
 
   // 一時離席中に終了した場合、開いているままの離席区間を閉じる
-  if (table.status === 'paused' && table.currentPauseStart) {
-    table.pauseLogs.push({ start: table.currentPauseStart, end: now.toISOString() });
-    table.currentPauseStart = null;
+  if (ticket.status === 'paused' && ticket.currentPauseStart) {
+    ticket.pauseLogs.push({ start: ticket.currentPauseStart, end: now.toISOString() });
+    ticket.currentPauseStart = null;
   }
 
-  const actualPlayMinutes = computeActualPlayMinutes(table, now);
-  const start = new Date(table.startTime);
+  const actualPlayMinutes = computeActualPlayMinutes(ticket, now);
+  const start = new Date(ticket.startTime);
   const feeResult = BilliardFee.calculateFee({
     actualPlayMinutes,
-    memberType: table.memberType,
+    memberType: ticket.memberType,
     startTime: start,
     endTime: now,
     settings: appState.settings,
   });
-  const { drinkTotal, foodTotal, extrasTotal } = computeExtrasTotal(table);
-  const totalAmount = feeResult.finalAmount + extrasTotal;
+  const { drinkTotal, foodTotal, miscTotal, itemsTotal } = computeItemsTotal(ticket);
+  const totalAmount = feeResult.finalAmount + itemsTotal;
 
   const sessionRecord = {
-    sessionId: `session_${Date.now()}_${tableId}`,
-    tableId,
-    customerName: table.customerName,
-    memberType: table.memberType,
-    startTime: table.startTime,
+    sessionId: generateId('session'),
+    ticketId: ticket.ticketId,
+    tableId: ticket.tableId,
+    customerName: ticket.customerName,
+    memberType: ticket.memberType,
+    partySize: ticket.partySize,
+    startTime: ticket.startTime,
     endTime: now.toISOString(),
-    pauseLogs: table.pauseLogs,
+    pauseLogs: ticket.pauseLogs,
     actualPlayMinutes: Math.round(actualPlayMinutes),
     playFee: feeResult.finalAmount,
     feeType: feeResult.chosen,
-    drinks: table.drinks,
-    food: table.food,
+    items: ticket.items,
     drinkTotal,
     foodTotal,
+    miscTotal,
+    itemsTotal,
     totalAmount,
     splitCount: splitCount || 1,
     dateKey: now.toISOString().slice(0, 10), // YYYY-MM-DD（本日集計用）
@@ -251,14 +302,13 @@ async function confirmCheckout(tableId, splitCount) {
   await BilliardDB.put('sales', sessionRecord);
 
   // 顧客情報を更新（一見様は記録しない）
-  if (table.customerName && table.customerName !== '一見様') {
-    await upsertCustomer(table.customerName, totalAmount, now);
+  if (ticket.customerName && ticket.customerName !== '一見様') {
+    await upsertCustomer(ticket.customerName, totalAmount, now);
   }
 
-  // テーブルをリセット
-  const emptyState = createEmptyTableState(tableId);
-  appState.tables[tableId] = emptyState;
-  await BilliardDB.put('tables', emptyState);
+  // 伝票をクローズ（テーブルの「枠」ではないので、単純に削除する）
+  delete appState.tickets[ticketId];
+  await BilliardDB.delete('tickets', ticketId);
 
   closeModal();
   renderAll();
@@ -281,7 +331,7 @@ async function upsertCustomer(name, amountSpent, visitDate) {
 }
 
 // ----------------------------------------------------------
-// セクション5：モーダル（受付／会計）
+// セクション5：モーダル（受付／会計／備品／明細編集）
 // ----------------------------------------------------------
 
 function closeModal() {
@@ -290,13 +340,17 @@ function closeModal() {
   overlay.innerHTML = '';
 }
 
-async function openReceptionModal(tableId) {
+async function openReceptionModal() {
   const customers = await BilliardDB.getAll('customers');
+  const counts = countTicketsByTable();
+  // 一番空いているテーブルをデフォルト選択にする
+  const defaultTableId = TABLE_IDS.slice().sort((a, b) => counts[a] - counts[b])[0];
+
   const overlay = document.getElementById('modal-overlay');
   overlay.classList.remove('hidden');
   overlay.innerHTML = `
     <div class="modal">
-      <h2>受付：${TABLE_LABELS[tableId]}</h2>
+      <h2>新規受付</h2>
       <label class="field-label">お客様名</label>
       <input id="recep-name" type="text" value="一見様" list="customer-list" />
       <datalist id="customer-list">
@@ -309,6 +363,17 @@ async function openReceptionModal(tableId) {
         <label><input type="radio" name="memberType" value="general" /> 一般</label>
         <label><input type="radio" name="memberType" value="student" /> 学生</label>
       </div>
+
+      <label class="field-label">テーブル</label>
+      <select id="recep-table">
+        ${TABLE_IDS.map(
+          (id) =>
+            `<option value="${id}" ${id === defaultTableId ? 'selected' : ''}>${TABLE_LABELS[id]}（現在${counts[id]}組）</option>`
+        ).join('')}
+      </select>
+
+      <label class="field-label">人数</label>
+      <input id="recep-partysize" type="number" value="1" min="1" max="20" />
 
       <div class="modal-actions">
         <button class="btn btn-secondary" id="recep-cancel">キャンセル</button>
@@ -327,25 +392,100 @@ async function openReceptionModal(tableId) {
     btn.disabled = true;
     const name = document.getElementById('recep-name').value;
     const memberType = document.querySelector('input[name="memberType"]:checked').value;
-    await startSession(tableId, name, memberType);
+    const tableId = document.getElementById('recep-table').value;
+    const partySize = Number(document.getElementById('recep-partysize').value) || 1;
+    await createTicket(tableId, name, memberType, partySize);
     closeModal();
   });
 }
 
-function openCheckoutModal(tableId) {
-  const table = appState.tables[tableId];
+/**
+ * 「備品追加」モーダル：品名・金額を自由入力する
+ */
+function openMiscItemModal(ticketId) {
+  const overlay = document.getElementById('modal-overlay');
+  overlay.classList.remove('hidden');
+  overlay.innerHTML = `
+    <div class="modal">
+      <h2>備品を追加</h2>
+      <label class="field-label">品名</label>
+      <input id="misc-label" type="text" value="備品" />
+      <label class="field-label">金額（円）</label>
+      <input id="misc-price" type="number" min="0" step="1" placeholder="例：500" />
+      <p id="misc-error" class="error-text hidden">金額を正しく入力してください</p>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="misc-cancel">キャンセル</button>
+        <button class="btn btn-primary" id="misc-add">追加</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('misc-cancel').addEventListener('click', closeModal);
+  document.getElementById('misc-add').addEventListener('click', async () => {
+    const label = document.getElementById('misc-label').value.trim() || '備品';
+    const priceRaw = document.getElementById('misc-price').value;
+    const price = Number(priceRaw);
+    if (priceRaw === '' || Number.isNaN(price) || price < 0) {
+      document.getElementById('misc-error').classList.remove('hidden');
+      return;
+    }
+    await addItem(ticketId, 'misc', label, price);
+    closeModal();
+  });
+}
+
+/**
+ * 「明細を編集」モーダル：既存の注文明細1件の品名・金額を編集する
+ */
+function openEditItemModal(ticketId, itemId) {
+  const ticket = appState.tickets[ticketId];
+  const item = ticket ? ticket.items.find((i) => i.itemId === itemId) : null;
+  if (!item) return;
+
+  const overlay = document.getElementById('modal-overlay');
+  overlay.classList.remove('hidden');
+  overlay.innerHTML = `
+    <div class="modal">
+      <h2>明細を編集</h2>
+      <label class="field-label">品名</label>
+      <input id="edit-item-label" type="text" value="${escapeHtml(item.label)}" />
+      <label class="field-label">金額（円）</label>
+      <input id="edit-item-price" type="number" min="0" step="1" value="${item.price}" />
+      <p id="edit-item-error" class="error-text hidden">金額を正しく入力してください</p>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="edit-item-cancel">キャンセル</button>
+        <button class="btn btn-primary" id="edit-item-save">保存</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('edit-item-cancel').addEventListener('click', closeModal);
+  document.getElementById('edit-item-save').addEventListener('click', async () => {
+    const label = document.getElementById('edit-item-label').value.trim() || item.label;
+    const priceRaw = document.getElementById('edit-item-price').value;
+    const price = Number(priceRaw);
+    if (priceRaw === '' || Number.isNaN(price) || price < 0) {
+      document.getElementById('edit-item-error').classList.remove('hidden');
+      return;
+    }
+    await updateItem(ticketId, itemId, label, price);
+    closeModal();
+  });
+}
+
+function openCheckoutModal(ticketId) {
+  const ticket = appState.tickets[ticketId];
+  if (!ticket) return;
   const now = new Date();
-  const actualPlayMinutes = computeActualPlayMinutes(table, now);
-  const start = new Date(table.startTime);
+  const actualPlayMinutes = computeActualPlayMinutes(ticket, now);
+  const start = new Date(ticket.startTime);
   const feeResult = BilliardFee.calculateFee({
     actualPlayMinutes,
-    memberType: table.memberType,
+    memberType: ticket.memberType,
     startTime: start,
     endTime: now,
     settings: appState.settings,
   });
-  const { drinkTotal, foodTotal, extrasTotal } = computeExtrasTotal(table);
-  const totalAmount = feeResult.finalAmount + extrasTotal;
+  const { drinkTotal, foodTotal, miscTotal, itemsTotal } = computeItemsTotal(ticket);
+  const totalAmount = feeResult.finalAmount + itemsTotal;
 
   const overlay = document.getElementById('modal-overlay');
   overlay.classList.remove('hidden');
@@ -358,20 +498,20 @@ function openCheckoutModal(tableId) {
 
   overlay.innerHTML = `
     <div class="modal">
-      <h2>会計確認：${TABLE_LABELS[tableId]}（${escapeHtml(table.customerName)}様）</h2>
+      <h2>会計確認：${escapeHtml(ticket.customerName)}様（${TABLE_LABELS[ticket.tableId]}）</h2>
       <table class="checkout-table">
         <tr><td>実プレイ時間</td><td>${formatMinutes(actualPlayMinutes)}</td></tr>
         <tr><td>遊技料金</td><td>${formatYen(feeResult.finalAmount)}（${feeTypeLabel(feeResult.chosen)}）</td></tr>
         <tr><td>ドリンク</td><td>${formatYen(drinkTotal)}</td></tr>
         <tr><td>フード</td><td>${formatYen(foodTotal)}</td></tr>
+        <tr><td>備品</td><td>${formatYen(miscTotal)}</td></tr>
         <tr class="total-row"><td>合計</td><td>${formatYen(totalAmount)}</td></tr>
       </table>
 
       <div class="split-buttons">
-        <button class="btn btn-small" data-split="1">割り勘なし</button>
-        <button class="btn btn-small" data-split="2">2人</button>
-        <button class="btn btn-small" data-split="3">3人</button>
-        <button class="btn btn-small" data-split="4">4人</button>
+        ${SPLIT_OPTIONS.map(
+          (n) => `<button class="btn btn-small" data-split="${n}">${n === 1 ? '割り勘なし' : `${n}人`}</button>`
+        ).join('')}
       </div>
       <div id="split-result-area"></div>
 
@@ -382,7 +522,8 @@ function openCheckoutModal(tableId) {
     </div>
   `;
 
-  let currentSplit = 1;
+  let currentSplit = ticket.partySize > 1 ? ticket.partySize : 1;
+  document.getElementById('split-result-area').innerHTML = renderSplit(currentSplit);
   overlay.querySelectorAll('[data-split]').forEach((btn) => {
     btn.addEventListener('click', () => {
       currentSplit = parseInt(btn.dataset.split, 10);
@@ -395,7 +536,7 @@ function openCheckoutModal(tableId) {
     const btn = e.currentTarget;
     if (btn.disabled) return; // 連打・二重送信を防止
     btn.disabled = true;
-    confirmCheckout(tableId, currentSplit);
+    confirmCheckout(ticketId, currentSplit);
   });
 }
 
@@ -517,9 +658,6 @@ async function saveSettingsFromForm() {
   /**
    * 数値入力欄を読み取り、未入力・NaN・負数の場合は不正フィールドとして記録する。
    * これにより「欄を空にしたまま保存 → 黙って0円になる」という事故を防ぐ。
-   * @param {string} id
-   * @param {string} label エラーメッセージに表示する項目名
-   * @returns {number|null} 不正な場合は null
    */
   function readNumber(id, label) {
     const raw = document.getElementById(id).value;
@@ -559,7 +697,6 @@ async function saveSettingsFromForm() {
     return;
   }
 
-  // ここまで来た時点で全項目が有効な数値であることが保証されている
   ['general', 'member', 'student'].forEach((type) => {
     s.pricing[type].hourly = pendingPricing[type].hourly;
     s.pricing[type].per10min = pendingPricing[type].per10min;
@@ -581,16 +718,17 @@ async function saveSettingsFromForm() {
 }
 
 async function exportBackup() {
-  const [settingsRec, tables, sales, customers] = await Promise.all([
+  const [settingsRec, tickets, sales, customers] = await Promise.all([
     BilliardDB.get('settings', 'config'),
-    BilliardDB.getAll('tables'),
+    BilliardDB.getAll('tickets'),
     BilliardDB.getAll('sales'),
     BilliardDB.getAll('customers'),
   ]);
   const backup = {
     exportedAt: new Date().toISOString(),
+    schemaVersion: 2,
     settings: settingsRec ? settingsRec.value : null,
-    tables,
+    tickets,
     sales,
     customers,
   };
@@ -615,7 +753,7 @@ async function importBackup(event) {
     if (!data || typeof data !== 'object') throw new Error('不正なファイル形式です');
 
     if (data.settings) await BilliardDB.put('settings', { key: 'config', value: data.settings });
-    if (Array.isArray(data.tables)) await BilliardDB.replaceAll('tables', data.tables);
+    if (Array.isArray(data.tickets)) await BilliardDB.replaceAll('tickets', data.tickets);
     if (Array.isArray(data.sales)) await BilliardDB.replaceAll('sales', data.sales);
     if (Array.isArray(data.customers)) await BilliardDB.replaceAll('customers', data.customers);
 
@@ -646,82 +784,138 @@ async function renderTodaySummary() {
 // セクション8：描画
 // ----------------------------------------------------------
 function renderAll() {
-  renderTables();
+  renderTableSummary();
+  renderTicketList();
   renderTodaySummary();
 }
 
-function renderTables() {
-  const now = new Date();
-  const grid = document.getElementById('table-grid');
-  grid.innerHTML = TABLE_IDS.map((tableId) => renderTableCard(appState.tables[tableId], now)).join('');
+/**
+ * テーブルごとの現在の伝票数を、上部のサマリーバーに表示する
+ */
+function renderTableSummary() {
+  const counts = countTicketsByTable();
+  const el = document.getElementById('table-summary');
+  if (!el) return;
+  el.innerHTML = TABLE_IDS.map((id) => {
+    const n = counts[id];
+    const cls = n === 0 ? 'table-badge empty' : 'table-badge busy';
+    return `<span class="${cls}">${TABLE_LABELS[id]}：${n === 0 ? '空き' : `${n}組`}</span>`;
+  }).join('');
+}
 
-  // イベントバインド（毎回再生成しているため都度バインドする）
-  TABLE_IDS.forEach((tableId) => {
-    const table = appState.tables[tableId];
-    const cardEl = document.getElementById(`card-${tableId}`);
+function renderTicketList() {
+  const now = new Date();
+  const grid = document.getElementById('ticket-grid');
+  if (!grid) return;
+
+  const tickets = Object.values(appState.tickets).sort((a, b) => {
+    if (a.tableId !== b.tableId) return a.tableId.localeCompare(b.tableId);
+    return new Date(a.startTime) - new Date(b.startTime);
+  });
+
+  if (tickets.length === 0) {
+    grid.innerHTML = `<p class="empty-state">現在、開いている伝票はありません。「＋ 新規受付」から受付してください。</p>`;
+    return;
+  }
+
+  grid.innerHTML = tickets.map((ticket) => renderTicketCard(ticket, now)).join('');
+
+  tickets.forEach((ticket) => {
+    const cardEl = document.getElementById(`card-${ticket.ticketId}`);
     if (!cardEl) return;
 
-    if (table.status === 'empty') {
-      cardEl.querySelector('.btn-reception').addEventListener('click', () => openReceptionModal(tableId));
-    } else {
-      cardEl.querySelectorAll('[data-drink]').forEach((btn) => {
-        btn.addEventListener('click', () => addExtra(tableId, Number(btn.dataset.drink), 'drink'));
-      });
-      const foodBtn = cardEl.querySelector('[data-food]');
-      if (foodBtn) foodBtn.addEventListener('click', () => addExtra(tableId, Number(foodBtn.dataset.food), 'food'));
+    cardEl.querySelectorAll('[data-drink]').forEach((btn) => {
+      btn.addEventListener('click', () => addItem(ticket.ticketId, 'drink', `ドリンク(${btn.dataset.drink}円)`, Number(btn.dataset.drink)));
+    });
+    const foodBtn = cardEl.querySelector('[data-food]');
+    if (foodBtn) {
+      foodBtn.addEventListener('click', () =>
+        addItem(ticket.ticketId, 'food', `フード(${foodBtn.dataset.food}円)`, Number(foodBtn.dataset.food))
+      );
+    }
+    const miscBtn = cardEl.querySelector('.btn-add-misc');
+    if (miscBtn) miscBtn.addEventListener('click', () => openMiscItemModal(ticket.ticketId));
 
-      cardEl.querySelector('.btn-pause').addEventListener('click', (e) => {
+    cardEl.querySelectorAll('.item-edit').forEach((btn) => {
+      btn.addEventListener('click', () => openEditItemModal(ticket.ticketId, btn.dataset.itemId));
+    });
+    cardEl.querySelectorAll('.item-remove').forEach((btn) => {
+      btn.addEventListener('click', () => removeItem(ticket.ticketId, btn.dataset.itemId));
+    });
+
+    const tableSelect = cardEl.querySelector('.table-select');
+    if (tableSelect) {
+      tableSelect.addEventListener('change', (e) => reassignTable(ticket.ticketId, e.target.value));
+    }
+
+    const pauseBtn = cardEl.querySelector('.btn-pause');
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', (e) => {
         const btn = e.currentTarget;
-        if (btn.disabled) return; // 連打防止（押した直後の一瞬だけ無効化）
+        if (btn.disabled) return; // 連打防止
         btn.disabled = true;
-        togglePause(tableId).finally(() => {
+        togglePause(ticket.ticketId).finally(() => {
           btn.disabled = false;
         });
       });
-      cardEl.querySelector('.btn-end').addEventListener('click', () => endSessionPrompt(tableId));
     }
+    const endBtn = cardEl.querySelector('.btn-end');
+    if (endBtn) endBtn.addEventListener('click', () => endTicketPrompt(ticket.ticketId));
   });
 }
 
-function renderTableCard(table, now) {
-  const label = TABLE_LABELS[table.tableId];
-
-  if (table.status === 'empty') {
-    return `
-      <div class="table-card empty" id="card-${table.tableId}">
-        <h3>${label}</h3>
-        <p class="status-text">空き</p>
-        <button class="btn btn-primary btn-reception">受付</button>
-      </div>
-    `;
-  }
-
+function renderTicketCard(ticket, now) {
   const s = appState.settings;
-  const actualPlayMinutes = computeActualPlayMinutes(table, now);
-  const currentFee = computeCurrentPlayFee(table, now);
-  const { drinkTotal, foodTotal, extrasTotal } = computeExtrasTotal(table);
-  const totalSoFar = currentFee + extrasTotal;
-  const statusClass = table.status === 'paused' ? 'paused' : 'active';
-  const statusLabel = table.status === 'paused' ? '一時離席中' : 'プレイ中';
+  const actualPlayMinutes = computeActualPlayMinutes(ticket, now);
+  const currentFee = computeCurrentPlayFee(ticket, now);
+  const { itemsTotal } = computeItemsTotal(ticket);
+  const totalSoFar = currentFee + itemsTotal;
+  const statusClass = ticket.status === 'paused' ? 'paused' : 'active';
+  const statusLabel = ticket.status === 'paused' ? '一時離席中' : 'プレイ中';
+
+  const itemsHtml =
+    ticket.items.length === 0
+      ? `<p class="no-items">注文はまだありません</p>`
+      : ticket.items
+          .map(
+            (item) => `
+        <div class="item-row">
+          <span class="item-label">${escapeHtml(item.label)}</span>
+          <span class="item-price">${formatYen(item.price)}</span>
+          <button class="item-edit" data-item-id="${item.itemId}">編集</button>
+          <button class="item-remove" data-item-id="${item.itemId}">取消</button>
+        </div>
+      `
+          )
+          .join('');
 
   return `
-    <div class="table-card ${statusClass}" id="card-${table.tableId}">
-      <h3>${label}</h3>
+    <div class="table-card ${statusClass}" id="card-${ticket.ticketId}">
+      <div class="card-top-row">
+        <h3>${escapeHtml(ticket.customerName)} 様（${MEMBER_TYPE_LABELS[ticket.memberType]}・${ticket.partySize}名）</h3>
+        <select class="table-select">
+          ${TABLE_IDS.map((id) => `<option value="${id}" ${id === ticket.tableId ? 'selected' : ''}>${TABLE_LABELS[id]}</option>`).join('')}
+        </select>
+      </div>
       <p class="status-text">${statusLabel}</p>
-      <p class="customer-name">${escapeHtml(table.customerName)} 様（${MEMBER_TYPE_LABELS[table.memberType]}）</p>
-      <p class="start-time">開始 ${formatTime(table.startTime)}</p>
+      <p class="start-time">開始 ${formatTime(ticket.startTime)}</p>
       <p class="elapsed-time">経過 ${formatMinutes(actualPlayMinutes)}</p>
       <p class="current-fee">現在の目安：${formatYen(totalSoFar)}
-        <span class="sub-fee">（プレイ ${formatYen(currentFee)} ／ 飲食 ${formatYen(extrasTotal)}）</span>
+        <span class="sub-fee">（プレイ ${formatYen(currentFee)} ／ 注文 ${formatYen(itemsTotal)}）</span>
       </p>
+
+      <div class="items-list">
+        ${itemsHtml}
+      </div>
 
       <div class="extras-row">
         ${s.drinkPrices.map((p) => `<button class="btn btn-small" data-drink="${p}">D ${p}円</button>`).join('')}
         <button class="btn btn-small" data-food="${s.foodPrice}">F ${s.foodPrice}円</button>
+        <button class="btn btn-small btn-add-misc">＋備品</button>
       </div>
 
       <div class="control-row">
-        <button class="btn btn-warn btn-pause">${table.status === 'paused' ? '再開' : '一時離席'}</button>
+        <button class="btn btn-warn btn-pause">${ticket.status === 'paused' ? '再開' : '一時離席'}</button>
         <button class="btn btn-danger btn-end">終了</button>
       </div>
     </div>
@@ -729,11 +923,14 @@ function renderTableCard(table, now) {
 }
 
 // ----------------------------------------------------------
-// セクション9：ヘッダー操作（設定ボタン）
+// セクション9：ヘッダー操作（新規受付・設定ボタン）
 // ----------------------------------------------------------
 function bindHeaderEvents() {
   document.getElementById('settings-btn').addEventListener('click', () => {
     openPinModal(openSettingsModal);
+  });
+  document.getElementById('new-reception-btn').addEventListener('click', () => {
+    openReceptionModal();
   });
 }
 
@@ -742,12 +939,15 @@ function bindHeaderEvents() {
 // ----------------------------------------------------------
 window.addEventListener('DOMContentLoaded', () => {
   bindHeaderEvents();
-  initApp();
+  // __appReadyPromise は自動テストが初期化完了を安全に待つためのフック。
+  // 本番動作には影響しない（initApp()を二重に呼び出すことを防ぐためのもの）。
+  window.__appReadyPromise = initApp();
 });
 
 // デバッグ・動作確認用に内部状態を window 経由でも参照できるようにする
 // （const/let のトップレベル変数は window の直接プロパティにはならないため）
 window.appState = appState;
 window.computeActualPlayMinutes = computeActualPlayMinutes;
-window.computeExtrasTotal = computeExtrasTotal;
+window.computeItemsTotal = computeItemsTotal;
 window.computeCurrentPlayFee = computeCurrentPlayFee;
+window.countTicketsByTable = countTicketsByTable;

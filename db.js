@@ -2,13 +2,13 @@
  * ==========================================================
  * IndexedDB 簡易ラッパー（ローカル保存の心臓部）
  * ==========================================================
- * 顧客データ・売上データ・設定情報はすべてこのDBを通じて
- * ブラウザ内（端末ローカル）に保存する。
- * CF/GHの容量は一切消費しない。
+ * v2：「テーブル管理」から「顧客（伝票）管理」へ設計変更。
+ * 1つのテーブルに複数の伝票が同時に存在できるようにするため、
+ * 主役のストアを tables → tickets に変更した。
  *
  * ストア構成：
  *  - settings : { key: 'config', value: {...} }  単一レコード
- *  - tables   : { tableId, status, ... }          進行中セッション
+ *  - tickets  : { ticketId, tableId, status, ... }  現在進行中の伝票（複数可）
  *  - sales    : { sessionId, ... }                確定済み会計履歴
  *  - customers: { customerId, name, lastVisit, visitCount, ... }
  * ==========================================================
@@ -24,11 +24,11 @@
   'use strict';
 
   const DB_NAME = 'billiardShopDB';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2; // v1(tables中心) → v2(tickets中心) へのスキーマ変更
 
   const STORE_DEFS = [
     { name: 'settings', keyPath: 'key' },
-    { name: 'tables', keyPath: 'tableId' },
+    { name: 'tickets', keyPath: 'ticketId' },
     { name: 'sales', keyPath: 'sessionId' },
     { name: 'customers', keyPath: 'customerId' },
   ];
@@ -36,7 +36,7 @@
   let dbPromise = null;
 
   /**
-   * DBを開く（初回はスキーマ作成）。以後は同じPromiseを再利用する。
+   * DBを開く（初回・バージョンアップ時はスキーマ作成）。以後は同じPromiseを再利用する。
    * @returns {Promise<IDBDatabase>}
    */
   function openDB() {
@@ -56,6 +56,8 @@
             db.createObjectStore(def.name, { keyPath: def.keyPath });
           }
         });
+        // 旧バージョン(v1)の 'tables' ストアは、存在しても実害がないためそのまま残す
+        // （中身は今後参照されない。将来的に完全撤去したい場合はここでdeleteObjectStoreする）
       };
 
       req.onsuccess = () => resolve(req.result);
@@ -151,5 +153,5 @@
     });
   }
 
-  return { STORE_DEFS, openDB, get, getAll, put, delete: del, replaceAll };
+  return { STORE_DEFS, DB_VERSION, openDB, get, getAll, put, delete: del, replaceAll };
 });
