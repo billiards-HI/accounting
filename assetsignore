@@ -1,0 +1,14 @@
+# Cloudflare Workers Static Assets が「Webサイトとして公開しない」ファイル一覧
+# .gitignoreと同じ書き方（ここに書いたものは、ルートに置いてあってもURLでアクセスできなくなる）
+
+node_modules/
+.git/
+.wrangler/
+.github/
+tests/
+package.json
+package-lock.json
+wrangler.json
+README.md
+.gitignore
+.assetsignore
