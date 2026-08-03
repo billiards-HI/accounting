@@ -1,0 +1,23 @@
+name: Deploy to Cloudflare Workers
+
+# main ブランチへの push で自動デプロイ（パターンB：CF Worker直接／ルート直下配信）
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@v4
+
+      - name: Cloudflare Workers へデプロイ
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # accountId が必要な場合は以下のコメントを外して、
+          # GH Secrets に CLOUDFLARE_ACCOUNT_ID も登録してください
+          # accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
