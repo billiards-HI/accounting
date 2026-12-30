@@ -135,23 +135,46 @@
   }
 
   /**
-   * ストア内の全データを、渡されたレコード配列で丸ごと置き換える
-   * （JSON復元機能で使用）
-   * @param {string} storeName
-   * @param {object[]} records
+   * 複数の書き込みを「1つのトランザクション」で実行する。
+   * 途中で1件でも失敗したら、すべて無かったことになる。
+   * （会計の「売上記録」と「伝票の更新」がずれないようにするため）
+   * @param {{store:string, type:'put'|'delete'|'clear', value?:any}[]} ops
    * @returns {Promise<void>}
    */
-  async function replaceAll(storeName, records) {
+  async function commit(ops) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, 'readwrite');
-      const store = tx.objectStore(storeName);
-      store.clear();
-      (records || []).forEach((r) => store.put(r));
+      const names = [...new Set(ops.map((o) => o.store))];
+      const tx = db.transaction(names, 'readwrite');
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('保存を中止しました'));
+      try {
+        ops.forEach((o) => {
+          const store = tx.objectStore(o.store);
+          if (o.type === 'clear') store.clear();
+          else if (o.type === 'delete') store.delete(o.value);
+          else store.put(o.value);
+        });
+      } catch (err) {
+        tx.abort();
+        reject(err);
+      }
     });
   }
 
-  return { STORE_DEFS, DB_VERSION, openDB, get, getAll, put, delete: del, replaceAll };
+  /**
+   * ストア内の全データを丸ごと置き換える（JSON復元機能で使用）
+   * @param {Record<string, object[]>} recordsByStore
+   */
+  function replaceStores(recordsByStore) {
+    const ops = [];
+    Object.entries(recordsByStore).forEach(([store, records]) => {
+      ops.push({ store, type: 'clear' });
+      records.forEach((value) => ops.push({ store, type: 'put', value }));
+    });
+    return commit(ops);
+  }
+
+  return { STORE_DEFS, DB_VERSION, openDB, get, getAll, put, delete: del, commit, replaceStores };
 });

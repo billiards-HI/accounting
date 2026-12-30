@@ -1,34 +1,37 @@
 /**
  * ==========================================================
- * ビリヤード店 料金自動計算ロジック（Phase 0：コア部分）
+ * ビリヤード＆ダーツ 料金自動計算ロジック（お客様1人分）
  * ==========================================================
- * 設計書 v1.0「4章：料金計算ロジック仕様」に基づく実装。
- * 通常料金／3時間パック（複数回）／フリータイムを算出し、
- * 最安値を自動採用する。副作用のない純粋関数として実装。
+ * 料金表（初期値）
+ *   会員・学生：最初の1時間600円 / 以降10分ごと100円 / 3時間パック1500円
+ *   一般      ：最初の1時間720円 / 以降10分ごと120円 / 3時間パック1800円
+ *   昼パック  ：13:00〜18:00 は 1500円（一般1800円）
  *
- * ブラウザ（<script>タグ読み込み）と Node.js（require）の
- * 両方で動作するよう、UMD風の簡易ラッパーにしている。
+ * ルール
+ *   - 最初の1時間は、10分でも20分でも1時間料金
+ *   - 1時間を超えた分は10分単位（5分以上は切り上げ、4分以下は切り捨て）
+ *   - 考えられる組み合わせをすべて計算し、一番安いものを採用する
+ *   - パックを使った後の余り時間は「延長」として10分単位で計算する
+ *     （余りに対して最初の1時間料金をもう一度取ることはしない）
+ *
+ * ブラウザ（<script>）と Node.js（require）の両方で動作する。
  * ==========================================================
  */
 (function (root, factory) {
   const mod = factory();
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = mod; // Node.js（テスト実行用）
+    module.exports = mod;
   } else {
-    root.BilliardFee = mod; // ブラウザ用グローバル
+    root.BilliardFee = mod;
   }
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // --------------------------------------------------------
-  // セクション1：デフォルト料金設定（設計書 5.3 のデータ構造に対応）
-  // --------------------------------------------------------
   const DEFAULT_SETTINGS = {
     pricing: {
       general: { hourly: 720, per10min: 120, pack3h: 1800 },
       member: { hourly: 600, per10min: 100, pack3h: 1500 },
-      // 学生料金は「仮設定」。店舗側の設定画面で自由に変更可能とする。
-      student: { hourly: 600, per10min: 100, pack3h: 1500, isTemporary: true },
+      student: { hourly: 600, per10min: 100, pack3h: 1500 },
     },
     freeTime: {
       startHour: 13,
@@ -37,124 +40,154 @@
       generalPrice: 1800,
       studentPrice: 1500,
     },
+    // 並び順：ビンコーラ / ジュース / お茶・水 / その他ドリンク
     drinkPrices: [250, 200, 150, 100],
     foodPrice: 350,
+    dayChangeHour: 6, // 売上の「1日」が切り替わる時刻
     pin: '0000',
   };
 
-  // --------------------------------------------------------
-  // セクション2：ユーティリティ関数
-  // --------------------------------------------------------
-  function ceilTo10MinUnits(minutes) {
+  const PACK_MINUTES = 180;
+
+  /** 延長時間の10分単位数（5分以上切り上げ、4分以下切り捨て） */
+  function extensionUnits(minutes) {
     if (minutes <= 0) return 0;
-    return Math.ceil(minutes / 10);
+    return Math.floor((minutes + 5) / 10);
   }
 
+  /** 通常料金（最初の1時間は固定） */
   function calcNormalFee(minutes, rate) {
-    return ceilTo10MinUnits(minutes) * rate.per10min;
+    return rate.hourly + extensionUnits(minutes - 60) * rate.per10min;
   }
 
-  function toDecimalHour(date) {
-    return date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
-  }
-
-  // --------------------------------------------------------
-  // セクション3：候補①「通常料金」
-  // --------------------------------------------------------
-  function candidateNormal(actualPlayMinutes, rate) {
-    const amount = calcNormalFee(actualPlayMinutes, rate);
-    return { label: 'normal', amount, detail: { actualPlayMinutes, per10min: rate.per10min } };
-  }
-
-  // --------------------------------------------------------
-  // セクション4：候補②「3時間パック（N回）＋端数の組み合わせ」
-  // --------------------------------------------------------
-  function candidatePack(actualPlayMinutes, rate) {
-    const PACK_MINUTES = 180;
-    const maxN = Math.floor(actualPlayMinutes / PACK_MINUTES) + 1;
+  /** 3時間パックを1回以上使う場合の最安値。該当なしなら null */
+  function bestPack(minutes, rate) {
     let best = null;
-
-    for (let n = 0; n <= maxN; n++) {
-      const remaining = actualPlayMinutes - n * PACK_MINUTES;
-      let amount;
-      if (remaining <= 0) {
-        amount = n * rate.pack3h;
-      } else {
-        amount = n * rate.pack3h + calcNormalFee(remaining, rate);
-      }
-      if (best === null || amount < best.amount) {
-        best = { label: 'pack', amount, detail: { packCount: n, remainingMinutes: Math.max(remaining, 0) } };
-      }
+    const maxN = Math.floor(minutes / PACK_MINUTES) + 1;
+    for (let n = 1; n <= maxN; n++) {
+      const remaining = Math.max(minutes - n * PACK_MINUTES, 0);
+      const amount = n * rate.pack3h + extensionUnits(remaining) * rate.per10min;
+      if (!best || amount < best.amount) best = { amount, packCount: n, remaining };
     }
     return best;
   }
 
-  // --------------------------------------------------------
-  // セクション5：候補③「フリータイム」
-  // --------------------------------------------------------
-  function candidateFreeTime(startTime, endTime, freeTimePrice, freeTimeSettings) {
-    // 日付が変わるセッション（深夜0時をまたぐ場合）に、時刻の「時」だけで判定すると
-    // 誤ってフリータイムと判定されてしまう恐れがあるため、日付が同じであることも確認する
-    const sameDay =
-      startTime.getFullYear() === endTime.getFullYear() &&
-      startTime.getMonth() === endTime.getMonth() &&
-      startTime.getDate() === endTime.getDate();
-
-    const startDec = toDecimalHour(startTime);
-    const endDec = toDecimalHour(endTime);
-    const withinRange = sameDay && startDec >= freeTimeSettings.startHour && endDec <= freeTimeSettings.endHour;
-    if (!withinRange) return null;
-    return { label: 'freeTime', amount: freeTimePrice, detail: { startHour: startDec, endHour: endDec } };
+  /** パック適用後の部分や昼パック時間外など「余り」の最安値（最初の1時間料金なし） */
+  function cheapestExtra(minutes, rate) {
+    if (minutes <= 0) return { amount: 0, packCount: 0, remaining: 0 };
+    const linear = { amount: extensionUnits(minutes) * rate.per10min, packCount: 0, remaining: minutes };
+    const pack = bestPack(minutes, rate);
+    return pack.amount < linear.amount ? pack : linear;
   }
 
-  // --------------------------------------------------------
-  // セクション6：メイン関数（最安値の自動判定）
-  // --------------------------------------------------------
-  function calculateFee({ actualPlayMinutes, memberType, startTime, endTime, settings }) {
-    if (typeof actualPlayMinutes !== 'number' || actualPlayMinutes < 0) {
-      throw new Error('actualPlayMinutes は0以上の数値である必要があります');
+  function describePack(packCount, remaining) {
+    const rest = extensionUnits(remaining) > 0 ? ` ＋ 延長${remaining}分` : '';
+    return `3時間パック×${packCount}${rest}`;
+  }
+
+  /**
+   * 1人分の遊技料金を計算する
+   * @param {object} p
+   * @param {number} p.playMinutes    実プレイ時間（分）。離席時間は除いた値
+   * @param {number} p.windowMinutes  そのうち昼パックの時間帯にプレイした分数
+   * @param {'member'|'student'|'general'} p.memberType
+   * @param {object} [p.settings]
+   * @returns {{finalAmount:number, chosen:string, label:string, candidates:object[]}}
+   */
+  function calculateFee({ playMinutes, windowMinutes = 0, memberType, settings }) {
+    if (typeof playMinutes !== 'number' || !(playMinutes >= 0)) {
+      throw new Error('playMinutes は0以上の数値である必要があります');
     }
     if (!['general', 'member', 'student'].includes(memberType)) {
       throw new Error(`不正な memberType です: ${memberType}`);
     }
-    if (!(startTime instanceof Date) || !(endTime instanceof Date)) {
-      throw new Error('startTime / endTime は Date オブジェクトである必要があります');
-    }
-    if (endTime < startTime) {
-      throw new Error('endTime が startTime より前になっています');
-    }
-
     const cfg = settings || DEFAULT_SETTINGS;
     const rate = cfg.pricing[memberType];
 
-    const candidates = [];
-    candidates.push(candidateNormal(actualPlayMinutes, rate));
-    candidates.push(candidatePack(actualPlayMinutes, rate));
+    // 開始直後（0秒）以外は、1分未満でも最初の1時間料金がかかる
+    if (playMinutes === 0) {
+      return { finalAmount: 0, chosen: 'none', label: '利用なし', candidates: [] };
+    }
+    const minutes = Math.floor(playMinutes);
+    const inWindow = Math.min(Math.floor(windowMinutes), minutes);
 
-    const freeTimePriceKey =
-      memberType === 'general' ? 'generalPrice' : memberType === 'member' ? 'memberPrice' : 'studentPrice';
-    const freeTimeCandidate = candidateFreeTime(startTime, endTime, cfg.freeTime[freeTimePriceKey], cfg.freeTime);
-    if (freeTimeCandidate) candidates.push(freeTimeCandidate);
+    const candidates = [{ chosen: 'normal', amount: calcNormalFee(minutes, rate), label: '通常料金' }];
 
-    if (candidates.length === 0) {
-      throw new Error('料金候補が算出できませんでした（想定外の状態）');
+    const pack = bestPack(minutes, rate);
+    candidates.push({ chosen: 'pack', amount: pack.amount, label: describePack(pack.packCount, pack.remaining) });
+
+    if (inWindow > 0) {
+      const priceKey = `${memberType}Price`;
+      const dayPrice = cfg.freeTime[priceKey];
+      const outside = minutes - inWindow;
+      const extra = cheapestExtra(outside, rate);
+      let label = '昼パック';
+      if (extensionUnits(outside) > 0) {
+        label += extra.packCount > 0
+          ? ` ＋ 時間外 ${describePack(extra.packCount, extra.remaining)}`
+          : ` ＋ 時間外${outside}分`;
+      }
+      candidates.push({ chosen: 'freeTime', amount: dayPrice + extra.amount, label });
     }
 
-    const best = candidates.reduce((min, c) => (c.amount < min.amount ? c : min));
-
-    return { finalAmount: best.amount, chosen: best.label, candidates };
+    // 同額の場合はパック類を優先（後から追加した候補を優先する）
+    const best = candidates.reduce((min, c) => (c.amount <= min.amount ? c : min));
+    return { finalAmount: best.amount, chosen: best.chosen, label: best.label, candidates };
   }
 
-  // --------------------------------------------------------
-  // セクション7：公開インターフェース
-  // --------------------------------------------------------
-  return {
-    DEFAULT_SETTINGS,
-    ceilTo10MinUnits,
-    calcNormalFee,
-    candidateNormal,
-    candidatePack,
-    candidateFreeTime,
-    calculateFee,
-  };
+  /** [from, to) のうち、各日の startHour〜endHour に重なる時間をmsで返す（日ごと） */
+  function addWindowOverlap(map, from, to, startHour, endHour) {
+    const day = new Date(from);
+    day.setHours(0, 0, 0, 0);
+    while (day.getTime() < to) {
+      const s = new Date(day);
+      s.setHours(startHour, 0, 0, 0);
+      const e = new Date(day);
+      e.setHours(endHour, 0, 0, 0);
+      const overlap = Math.min(to, e.getTime()) - Math.max(from, s.getTime());
+      if (overlap > 0) map.set(day.getTime(), (map.get(day.getTime()) || 0) + overlap);
+      day.setDate(day.getDate() + 1);
+    }
+  }
+
+  /**
+   * 参加者の利用状況（離席を除いた分数と、そのうち昼パック時間帯の分数）を求める
+   * @param {{startTime:string, endTime?:string|null, pauseLogs?:object[], currentPauseStart?:string|null}} person
+   * @param {Date} now
+   * @param {object} settings
+   */
+  function computeUsage(person, now, settings) {
+    const cfg = settings || DEFAULT_SETTINGS;
+    const start = new Date(person.startTime).getTime();
+    const end = Math.max(start, person.endTime ? new Date(person.endTime).getTime() : now.getTime());
+
+    const pauses = (person.pauseLogs || []).map((l) => [new Date(l.start).getTime(), new Date(l.end).getTime()]);
+    if (person.currentPauseStart) pauses.push([new Date(person.currentPauseStart).getTime(), end]);
+    pauses.sort((a, b) => a[0] - b[0]);
+
+    // 離席を除いた「実際にプレイしていた区間」を作る
+    const segments = [];
+    let cursor = start;
+    for (const [ps, pe] of pauses) {
+      const s = Math.min(Math.max(ps, cursor), end);
+      const e = Math.min(Math.max(pe, cursor), end);
+      if (s > cursor) segments.push([cursor, s]);
+      cursor = Math.max(cursor, e);
+    }
+    if (end > cursor) segments.push([cursor, end]);
+
+    const { startHour, endHour } = cfg.freeTime;
+    const windows = new Map();
+    let activeMs = 0;
+    for (const [s, e] of segments) {
+      activeMs += e - s;
+      if (startHour < endHour) addWindowOverlap(windows, s, e, startHour, endHour);
+    }
+    // 日をまたぐ利用でも昼パックは1回分（重なりが最も長い日）
+    const windowMs = windows.size ? Math.max(...windows.values()) : 0;
+
+    return { playMinutes: activeMs / 60000, windowMinutes: windowMs / 60000 };
+  }
+
+  return { DEFAULT_SETTINGS, PACK_MINUTES, extensionUnits, calcNormalFee, bestPack, calculateFee, computeUsage };
 });
