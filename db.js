@@ -139,27 +139,44 @@
    * 途中で1件でも失敗したら、すべて無かったことになる。
    * （会計の「売上記録」と「伝票の更新」がずれないようにするため）
    * @param {{store:string, type:'put'|'delete'|'clear', value?:any}[]} ops
+   * guard を指定すると、保存先の版番号(rev)が想定どおりのときだけ書き込む
+   * （別の画面で先に更新されていた場合の二重会計を防ぐ）
+   * @param {{store:string, key:string, rev:number}} [guard]
    * @returns {Promise<void>}
    */
-  async function commit(ops) {
+  async function commit(ops, guard) {
     const db = await openDB();
     return new Promise((resolve, reject) => {
-      const names = [...new Set(ops.map((o) => o.store))];
+      const names = [...new Set(ops.map((o) => o.store).concat(guard ? guard.store : []))];
       const tx = db.transaction(names, 'readwrite');
+      let failure = null;
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('保存を中止しました'));
-      try {
-        ops.forEach((o) => {
-          const store = tx.objectStore(o.store);
-          if (o.type === 'clear') store.clear();
-          else if (o.type === 'delete') store.delete(o.value);
-          else store.put(o.value);
-        });
-      } catch (err) {
+      tx.onabort = () => reject(failure || tx.error || new Error('保存を中止しました'));
+      const fail = (err) => {
+        failure = err;
         tx.abort();
-        reject(err);
-      }
+      };
+      const apply = () => {
+        try {
+          ops.forEach((o) => {
+            const store = tx.objectStore(o.store);
+            if (o.type === 'clear') store.clear();
+            else if (o.type === 'delete') store.delete(o.value);
+            else store.put(o.value);
+          });
+        } catch (err) {
+          fail(err);
+        }
+      };
+      if (!guard) return apply();
+      const req = tx.objectStore(guard.store).get(guard.key);
+      req.onsuccess = () => {
+        if (!req.result || (req.result.rev || 0) !== guard.rev) {
+          fail(new Error('この伝票は別の画面で更新されています。最新の内容を確認してから、やり直してください'));
+        } else {
+          apply();
+        }
+      };
     });
   }
 

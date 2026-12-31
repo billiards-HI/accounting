@@ -109,7 +109,7 @@
       return { finalAmount: 0, chosen: 'none', label: '利用なし', candidates: [] };
     }
     const minutes = Math.floor(playMinutes);
-    const inWindow = Math.min(Math.floor(windowMinutes), minutes);
+    const inWindow = Math.min(windowMinutes, playMinutes);
 
     const candidates = [{ chosen: 'normal', amount: calcNormalFee(minutes, rate), label: '通常料金' }];
 
@@ -119,7 +119,8 @@
     if (inWindow > 0) {
       const priceKey = `${memberType}Price`;
       const dayPrice = cfg.freeTime[priceKey];
-      const outside = minutes - inWindow;
+      // 時間外の分数は、秒の端数を含んだまま引き算してから切り捨てる（ms単位に丸めて誤差を防ぐ）
+      const outside = Math.floor(Math.round((playMinutes - inWindow) * 60000) / 60000);
       const extra = cheapestExtra(outside, rate);
       let label = '昼パック';
       if (extensionUnits(outside) > 0) {

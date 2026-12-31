@@ -11,6 +11,7 @@
 | app.js | 受付・伝票・注文・会計・売上・設定 |
 | feeCalculator.js | 料金計算（お客様1人分） |
 | db.js | ブラウザ内への保存 |
+| check.html | 料金の点検・試算ページ（公開URLの末尾に /check.html） |
 | tests/ | 料金計算のテスト（`node tests/feeCalculator.test.js`） |
 | wrangler.json / .github/workflows/deploy.yml | Cloudflare へのデプロイ設定 |
 

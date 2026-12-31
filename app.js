@@ -206,9 +206,52 @@ function breakdownHtml(people) {
 // ----------------------------------------------------------
 // 5. 伝票の操作
 // ----------------------------------------------------------
-async function saveTicket(ticket) {
-  await BilliardDB.put('tickets', ticket);
+/** 同じ端末で開いている他の画面へ「内容が変わった」と知らせる */
+const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('billiard-ops') : null;
+const notifyOthers = () => channel && channel.postMessage('changed');
+
+/** 保存されている内容を読み直す。変わっていない伝票はそのまま使う */
+async function reloadFromDb() {
+  const saved = await BilliardDB.get('settings', 'config');
+  if (saved) appState.settings = { ...appState.settings, ...saved.value };
+  const next = {};
+  for (const stored of await BilliardDB.getAll('tickets')) {
+    const current = appState.tickets[stored.ticketId];
+    next[stored.ticketId] = current && (current.rev || 0) === (stored.rev || 0) ? current : migrateTicket(stored);
+  }
+  appState.tickets = next;
+  // 開いている画面の伝票が他で変わっていたら、古い内容のまま操作させない
+  const open = document.querySelector('.modal[data-bound]');
+  if (open) {
+    const t = next[open.dataset.bound];
+    if (!t || String(t.rev || 0) !== open.dataset.rev) closeModal();
+  }
   renderAll();
+}
+
+function bindModal(modal, ticket) {
+  modal.dataset.bound = ticket.ticketId;
+  modal.dataset.rev = ticket.rev || 0;
+}
+
+async function saveTicket(ticket) {
+  const rev = ticket.rev || 0;
+  ticket.rev = rev + 1; // 連打しても順番に保存できるよう、先に版番号を進める
+  const value = JSON.parse(JSON.stringify(ticket));
+  try {
+    await BilliardDB.commit([{ store: 'tickets', type: 'put', value }], {
+      store: 'tickets',
+      key: ticket.ticketId,
+      rev,
+    });
+  } catch (err) {
+    // 保存できなかった変更は画面に残さない
+    delete appState.tickets[ticket.ticketId];
+    await reloadFromDb();
+    throw err;
+  }
+  renderAll();
+  notifyOthers();
 }
 
 async function createTicket(tableId, title, rows) {
@@ -221,9 +264,12 @@ async function createTicket(tableId, title, rows) {
     participants,
     items: [],
     paidCount: 0,
+    rev: 0,
   };
+  await BilliardDB.put('tickets', ticket);
   appState.tickets[ticket.ticketId] = ticket;
-  await saveTicket(ticket);
+  renderAll();
+  notifyOthers();
   return ticket;
 }
 
@@ -293,9 +339,17 @@ async function cancelTicket(ticketId) {
   const ticket = appState.tickets[ticketId];
   if (!ticket) return;
   if (!confirm(`伝票「${ticket.title}」を取り消しますか？\n料金・注文は売上に記録されません。`)) return;
-  await BilliardDB.delete('tickets', ticketId);
-  delete appState.tickets[ticketId];
-  renderAll();
+  try {
+    await BilliardDB.commit([{ store: 'tickets', type: 'delete', value: ticketId }], {
+      store: 'tickets',
+      key: ticketId,
+      rev: ticket.rev || 0,
+    });
+    delete appState.tickets[ticketId];
+    notifyOthers();
+  } finally {
+    await reloadFromDb();
+  }
 }
 
 /**
@@ -313,7 +367,7 @@ function buildBill(ticket, selected, includeShared, now) {
   );
   const playFee = people.reduce((sum, x) => sum + x.fee, 0);
   const totals = computeItemsTotal(items);
-  return { people, everyone, items, playFee, ...totals, totalAmount: playFee + totals.itemsTotal, now };
+  return { rev: ticket.rev || 0, people, everyone, items, playFee, ...totals, totalAmount: playFee + totals.itemsTotal, now };
 }
 
 /** 会計確定。売上記録と伝票の更新は1つのトランザクションで行う */
@@ -355,6 +409,7 @@ async function confirmCheckout(ticketId, bill, splitCount) {
     participants: ticket.participants.filter((p) => !paidIds.has(p.participantId)),
     items: ticket.items.filter((i) => !paidItemIds.has(i.itemId)),
     paidCount: (ticket.paidCount || 0) + participants.length,
+    rev: bill.rev + 1,
   };
   // 会計済みの人に紐づく注文が残ることはないが、念のため共通扱いにする
   rest.items = rest.items.map((i) => (paidIds.has(i.ownerId) ? { ...i, ownerId: null } : i));
@@ -367,10 +422,11 @@ async function confirmCheckout(ticketId, bill, splitCount) {
       : { store: 'tickets', type: 'put', value: rest },
   ];
   ops.push(...(await customerUpdates(sale)));
-  await BilliardDB.commit(ops);
+  await BilliardDB.commit(ops, { store: 'tickets', key: ticketId, rev: bill.rev });
 
   if (closed) delete appState.tickets[ticketId];
   else appState.tickets[ticketId] = rest;
+  notifyOthers();
 }
 
 /** 名前を入力した人の来店記録。共通の注文は、1人だけの会計のときのみ加算する */
@@ -429,8 +485,9 @@ function onceClick(button, handler) {
       if (done === false) button.disabled = false;
     } catch (err) {
       console.error(err);
+      closeModal();
       alert(`保存に失敗しました：${err.message}`);
-      button.disabled = false;
+      await reloadFromDb();
     }
   });
 }
@@ -529,6 +586,7 @@ async function openAddPeopleModal(ticketId) {
     </div>`,
     true
   );
+  bindModal(modal, ticket);
   const readRows = setupEntryRows(modal.querySelector('#entry-rows'), modal.querySelector('#entry-add'));
   modal.querySelector('#add-cancel').addEventListener('click', closeModal);
   onceClick(modal.querySelector('#add-save'), async () => {
@@ -552,6 +610,7 @@ function openEditPersonModal(ticketId, participantId) {
       <button class="btn btn-secondary" id="person-cancel">キャンセル</button>
       <button class="btn btn-primary" id="person-save">保存</button>
     </div>`);
+  bindModal(modal, ticket);
   modal.querySelector('#person-cancel').addEventListener('click', closeModal);
   onceClick(modal.querySelector('#person-save'), async () => {
     const name = modal.querySelector('#person-name').value.trim();
@@ -625,6 +684,7 @@ function openEditItemModal(ticketId, itemId) {
       <button class="btn btn-secondary" id="item-cancel">キャンセル</button>
       <button class="btn btn-primary" id="item-save">保存</button>
     </div>`);
+  bindModal(modal, ticket);
   modal.querySelector('#item-cancel').addEventListener('click', closeModal);
   onceClick(modal.querySelector('#item-save'), async () => {
     const raw = modal.querySelector('#item-price').value;
@@ -645,13 +705,15 @@ function openEditItemModal(ticketId, itemId) {
   });
 }
 
-function openCheckoutModal(ticketId, onlyParticipantId) {
+function openCheckoutModal(ticketId, onlyParticipantId, presetIds, presetShared = false) {
   const ticket = appState.tickets[ticketId];
   if (!ticket) return;
   const now = new Date(); // 画面に出した金額のまま確定するため、時刻を固定する
   const all = computeTicket(ticket, now);
-  const selected = new Set(onlyParticipantId ? [onlyParticipantId] : ticket.participants.map((p) => p.participantId));
-  let includeShared = false;
+  const selected = new Set(
+    presetIds || (onlyParticipantId ? [onlyParticipantId] : ticket.participants.map((p) => p.participantId))
+  );
+  let includeShared = presetShared;
   let split = selected.size;
   let bill;
 
@@ -670,7 +732,7 @@ function openCheckoutModal(ticketId, onlyParticipantId) {
       )
       .join('')}
     <label class="check-row" id="shared-row">
-      <input type="checkbox" id="bill-shared" />
+      <input type="checkbox" id="bill-shared" ${includeShared ? 'checked' : ''} />
       <span class="grow">グループ共通の注文もこの会計に含める</span>
       <span class="amount">${formatYen(computeItemsTotal(ticket.items.filter((i) => !i.ownerId)).itemsTotal)}</span>
     </label>
@@ -684,6 +746,8 @@ function openCheckoutModal(ticketId, onlyParticipantId) {
     true
   );
 
+  bindModal(modal, ticket);
+
   const renderSplit = () => {
     const choices = [...new Set([1, 2, 3, 4, 5, 6, bill.people.length])].filter((n) => n > 0).sort((a, b) => a - b);
     modal.querySelector('#split-buttons').innerHTML = choices
@@ -692,9 +756,13 @@ function openCheckoutModal(ticketId, onlyParticipantId) {
           `<button class="btn btn-small ${n === split ? 'selected' : ''}" data-split="${n}">${n === 1 ? '割り勘なし' : `${n}人`}</button>`
       )
       .join('');
+    const each = Math.ceil(bill.totalAmount / split / 10) * 10;
+    const surplus = each * split - bill.totalAmount;
     modal.querySelector('#split-result-area').innerHTML =
       split > 1
-        ? `<p class="split-result">均等に割る場合（${split}人）：1人あたり ${formatYen(Math.ceil(bill.totalAmount / split / 10) * 10)}（10円単位で切り上げ）</p>`
+        ? `<p class="split-result">均等に割る場合（${split}人）：1人あたり ${formatYen(each)}（10円単位で切り上げ）${
+            surplus > 0 ? `<br />全員分で ${formatYen(each * split)}。合計より ${formatYen(surplus)} 多いので、お釣りが出ます` : ''
+          }</p>`
         : '';
   };
 
@@ -740,6 +808,13 @@ function openCheckoutModal(ticketId, onlyParticipantId) {
   });
   modal.querySelector('#checkout-cancel').addEventListener('click', closeModal);
   onceClick(modal.querySelector('#checkout-confirm'), async () => {
+    // 会計画面を開いたまま時間が経ち、金額が変わった場合は、確定せずに出し直す
+    const latest = buildBill(ticket, selected, includeShared, new Date());
+    if (latest.totalAmount !== bill.totalAmount && latest.now - now > 3 * 60000) {
+      alert('画面を開いてから時間が経ち、金額が変わりました。新しい金額を確認してください。');
+      openCheckoutModal(ticketId, undefined, selected, includeShared);
+      return;
+    }
     await confirmCheckout(ticketId, bill, split);
     closeModal();
     renderAll();
@@ -930,8 +1005,9 @@ async function saveSettingsFromForm() {
     alert(`以下の項目が未入力、または不正な値です。\n保存を中止しました：\n\n・${invalid.join('\n・')}`);
     return;
   }
-  appState.settings = s;
   await BilliardDB.put('settings', { key: 'config', value: s });
+  appState.settings = s;
+  notifyOthers();
   closeModal();
   renderAll();
 }
@@ -974,8 +1050,16 @@ async function importBackup(event) {
     });
     if (data && data.settings) stores.settings = [{ key: 'config', value: data.settings }];
     if (Object.keys(stores).length === 0) throw new Error('このシステムのバックアップではありません');
-    if (!confirm('いまのデータを、バックアップの内容に置き換えます。よろしいですか？')) return;
+    const nowSales = (await BilliardDB.getAll('sales')).length;
+    const when = data.exportedAt ? new Date(data.exportedAt).toLocaleString('ja-JP') : '日時不明';
+    if (
+      !confirm(
+        `いまのデータを、バックアップの内容に置き換えます。\n作成日時：${when}\n売上の件数：いま ${nowSales}件 → 復元後 ${stores.sales ? stores.sales.length : nowSales}件\n\nバックアップより後の会計は消えます。よろしいですか？`
+      )
+    )
+      return;
     await BilliardDB.replaceStores(stores);
+    notifyOthers();
     msgEl.textContent = '復元が完了しました。ページを再読み込みします。';
     msgEl.classList.remove('error-text');
     setTimeout(() => location.reload(), 1200);
@@ -1182,9 +1266,16 @@ async function handleCardAction(button) {
     case 'finish':
       finishPerson(person, now);
       return saveTicket(ticket);
-    case 'reopen':
+    case 'reopen': {
+      const gap = Math.floor((Date.now() - new Date(person.endTime).getTime()) / 60000);
+      if (
+        gap >= 1 &&
+        !confirm(`終了していた${gap}分も、プレイ時間として料金に含まれます（押し間違いの取消用）。\n帰ったお客様が戻った場合は、キャンセルして「＋人を追加」を使ってください。\n\n終了を取り消しますか？`)
+      )
+        return;
       person.endTime = null;
       return saveTicket(ticket);
+    }
     case 'pause-all': {
       const running = ticket.participants.filter((p) => !p.endTime);
       const allPaused = running.every((p) => p.currentPauseStart);
@@ -1245,7 +1336,7 @@ function bindEvents() {
     if (!ticket) return;
     if (e.target.classList.contains('table-select')) {
       ticket.tableId = e.target.value;
-      saveTicket(ticket);
+      saveTicket(ticket).catch((err) => alert(`保存に失敗しました：${err.message}`));
     } else if (e.target.classList.contains('owner-select')) {
       orderOwner[ticket.ticketId] = e.target.value || null;
     }
@@ -1275,6 +1366,7 @@ async function initApp() {
     }
   }
 
+  if (channel) channel.onmessage = () => reloadFromDb().catch((err) => console.error(err));
   renderAll();
   let today = businessDay(new Date());
   setInterval(() => {

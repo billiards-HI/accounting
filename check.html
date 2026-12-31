@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>料金の点検・試算</title>
+<link rel="stylesheet" href="style.css" />
+<style>
+  main { padding: 16px; max-width: 760px; margin: 0 auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border: 1px solid var(--color-border); padding: 6px; text-align: left; }
+  .ng { color: var(--color-danger); font-weight: 700; }
+  .ok { color: var(--color-success); }
+  label { display: inline-block; margin: 0 10px 8px 0; }
+  input, select { padding: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>料金の点検・試算</h1>
+  <p>このページは料金を計算するだけで、伝票や売上は一切変わりません。<a href="index.html" style="color:inherit">会計画面へ</a></p>
+
+  <h2>自由に試算</h2>
+  <div>
+    <label>開始 <input type="time" id="start" value="19:00" step="1" /></label>
+    <label>終了 <input type="time" id="end" value="21:30" step="1" /></label>
+    <label>離席（分） <input type="number" id="pause" value="0" min="0" style="width:80px" /></label>
+  </div>
+  <p class="hint-text">終了が開始より前の時刻なら、翌日として計算します。離席は開始直後に取ったものとして計算します（昼パックをまたぐ場合は、実際の離席時刻で結果が変わります）。</p>
+  <table id="sim"></table>
+
+  <h2>点検パターン</h2>
+  <p id="summary"></p>
+  <p class="hint-text">「正しい金額」は料金表から決めた固定の値です。この端末の「設定」の料金を変えている場合は、NG になります。</p>
+  <div style="overflow-x:auto"><table id="cases"></table></div>
+</main>
+<script src="feeCalculator.js"></script>
+<script src="db.js"></script>
+<script>
+'use strict';
+// [確認すること, 開始, 終了, 離席分, 会員・学生の正しい金額, 一般の正しい金額]
+const CASES = [
+  ['10分でも1時間料金', '19:00', '19:10', 0, 600, 720],
+  ['超過4分は切り捨て', '19:00', '20:04', 0, 600, 720],
+  ['超過5分は切り上げ', '19:00', '20:05', 0, 700, 840],
+  ['通常料金がパックより安い', '19:00', '21:20', 0, 1400, 1680],
+  ['通常料金とパックが同額', '19:00', '21:30', 0, 1500, 1800],
+  ['パック後4分は切り捨て', '19:00', '22:04', 0, 1500, 1800],
+  ['パック後5分は切り上げ', '19:00', '22:05', 0, 1600, 1920],
+  ['パック＋延長（5時間20分）', '18:00', '23:20', 0, 2900, 3480],
+  ['パック2回が安い（5時間40分）', '18:00', '23:40', 0, 3000, 3600],
+  ['昼の短時間は通常料金', '13:00', '13:30', 0, 600, 720],
+  ['昼パック 13〜18時', '13:00', '18:00', 0, 1500, 1800],
+  ['昼パック後4分は切り捨て', '13:00', '18:04', 0, 1500, 1800],
+  ['昼パック後5分は切り上げ', '13:00', '18:05', 0, 1600, 1920],
+  ['13時前の4分30秒は切り捨て', '12:55:30', '18:00', 0, 1500, 1800],
+  ['13時前30分＋昼パック', '12:30', '18:00', 0, 1800, 2160],
+  ['夕方からはパック2回が安い', '17:00', '23:00', 0, 3000, 3600],
+  ['離席30分は引く', '19:00', '21:00', 30, 900, 1080],
+  ['深夜0時をまたぐ', '23:00', '01:00', 0, 1200, 1440],
+];
+const TYPES = [['member', '会員'], ['student', '学生'], ['general', '一般']];
+let settings = BilliardFee.DEFAULT_SETTINGS;
+
+function calc(start, end, pause, memberType) {
+  const at = (t) => {
+    const [h, m, s] = t.split(':').map(Number);
+    return new Date(2026, 0, 10, h, m, s || 0);
+  };
+  const from = at(start);
+  const to = at(end);
+  if (to < from) to.setDate(to.getDate() + 1);
+  const pauseEnd = new Date(Math.min(from.getTime() + pause * 60000, to.getTime()));
+  const person = {
+    startTime: from.toISOString(),
+    endTime: to.toISOString(),
+    pauseLogs: pause > 0 ? [{ start: from.toISOString(), end: pauseEnd.toISOString() }] : [],
+  };
+  const usage = BilliardFee.computeUsage(person, to, settings);
+  return { ...BilliardFee.calculateFee({ ...usage, memberType, settings }), minutes: Math.floor(usage.playMinutes) };
+}
+
+const yen = (n) => `¥${n.toLocaleString('ja-JP')}`;
+
+function renderSim() {
+  const start = document.getElementById('start').value;
+  const end = document.getElementById('end').value;
+  if (!start || !end) return;
+  const pause = Math.max(0, Number(document.getElementById('pause').value) || 0);
+  document.getElementById('sim').innerHTML =
+    '<tr><th>区分</th><th>プレイ時間</th><th>料金</th><th>適用</th></tr>' +
+    TYPES.map(([type, name]) => {
+      const r = calc(start, end, pause, type);
+      return `<tr><td>${name}</td><td>${r.minutes}分</td><td>${yen(r.finalAmount)}</td><td>${r.label}</td></tr>`;
+    }).join('');
+}
+
+function renderCases() {
+  let ng = 0;
+  const rows = CASES.map(([title, start, end, pause, member, general], i) => {
+    const cells = TYPES.map(([type]) => {
+      const expected = type === 'general' ? general : member;
+      const actual = calc(start, end, pause, type).finalAmount;
+      if (actual !== expected) ng += 1;
+      return actual === expected
+        ? `<td class="ok">${yen(actual)}</td>`
+        : `<td class="ng">${yen(actual)}（正しくは${yen(expected)}）</td>`;
+    }).join('');
+    return `<tr><td>${i + 1}. ${title}</td><td>${start}〜${end}${pause ? `（離席${pause}分）` : ''}</td>${cells}</tr>`;
+  });
+  document.getElementById('cases').innerHTML =
+    '<tr><th>確認すること</th><th>時刻</th><th>会員</th><th>学生</th><th>一般</th></tr>' + rows.join('');
+  document.getElementById('summary').innerHTML =
+    ng === 0
+      ? `<strong class="ok">全 ${CASES.length * 3} 項目 OK</strong>`
+      : `<strong class="ng">NG が ${ng} 項目あります</strong>`;
+}
+
+(async () => {
+  try {
+    const saved = await BilliardDB.get('settings', 'config');
+    if (saved) settings = { ...settings, ...saved.value };
+  } catch (err) {
+    console.error(err);
+  }
+  ['start', 'end', 'pause'].forEach((id) => document.getElementById(id).addEventListener('input', renderSim));
+  renderSim();
+  renderCases();
+})();
+</script>
+</body>
+</html>
