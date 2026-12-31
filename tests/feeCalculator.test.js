@@ -64,4 +64,7 @@ check('離席中は進まない', u.playMinutes, 60);
 u = usage({ startTime: at(20), endTime: at(21, 30), pauseLogs: [] }, at(23));
 check('終了後は進まない', u.playMinutes, 90);
 
+u = usage({ startTime: new Date(2026, 0, 10, 12, 55, 30).toISOString(), pauseLogs: [] }, at(18));
+check('秒の端数で切り上げない', Fee.calculateFee({ ...u, memberType: 'member' }).finalAmount, 1500);
+
 console.log(`OK: ${count} 件すべて成功`);
